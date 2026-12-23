@@ -6,5 +6,5 @@ staticfiles
 .env
 .git
 Dockerfile
-.github
+.github/
 patients/tests.py
