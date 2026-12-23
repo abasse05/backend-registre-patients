@@ -1,0 +1,104 @@
+# Pipeline du backend : backend-registre-patients
+name: CI backend
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------- Job 1 : tests Django contre un vrai PostgreSQL ----------
+  tests:
+    name: Tests Django (PostgreSQL)
+    runs-on: ubuntu-latest
+
+    # Un conteneur PostgreSQL lancé à côté du job, le temps des tests
+    services:
+      db:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: registre
+          POSTGRES_USER: registre
+          POSTGRES_PASSWORD: registre-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U registre"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    # Variables lues par config/settings.py (base jetable, pas de vrai secret)
+    env:
+      POSTGRES_DB: registre
+      POSTGRES_USER: registre
+      POSTGRES_PASSWORD: registre-ci
+      POSTGRES_HOST: localhost
+      DJANGO_SECRET_KEY: cle-utilisee-seulement-par-la-ci
+
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v6
+
+      - name: Installer Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt
+
+      - name: Vérifier la configuration Django
+        run: python manage.py check
+
+      - name: Vérifier qu'aucune migration ne manque
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Lancer les tests
+        run: python manage.py test
+
+  # ---------- Job 2 : image Docker, seulement si les tests passent ----------
+  image:
+    name: Image Docker
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v6
+
+      - name: Préparer Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Se connecter à GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Calculer les noms et tags de l'image
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Construire et publier l'image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
